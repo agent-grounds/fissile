@@ -58,9 +58,10 @@ fn next_block_hook_step_matches_what_the_run_installed() {
     assert!(no_git.contains(NEXT_HOOK_STEP_NO_GIT));
     assert!(!no_git.contains(NEXT_HOOK_STEP));
 
-    let no_hook = report_with_hook(HookStatus::SkippedByFlag).render();
-    assert!(no_hook.contains(NEXT_HOOK_STEP_NO_HOOK));
-    assert!(!no_hook.contains(NEXT_HOOK_STEP));
+    let skipped = report_with_hook(HookStatus::SkippedByFlag).render();
+    assert!(skipped.contains(PUBLIC_SKIPPED_HOOK_GUIDANCE));
+    assert!(!skipped.contains(NEXT_HOOK_STEP));
+    assert!(!skipped.contains("--no-hook"));
 }
 
 /// `--no-hook` declines the install; it does not remove the hook an earlier
