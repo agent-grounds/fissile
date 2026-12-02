@@ -28,6 +28,7 @@ mod fallback_note;
 // The Git command interceptor uses a POSIX shell script.
 #[cfg(unix)]
 mod history_cost;
+mod init_hooks_path;
 mod promoted_clearance;
 mod repository_root;
 mod root_support;

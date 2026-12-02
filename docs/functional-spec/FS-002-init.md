@@ -249,7 +249,7 @@ The `next:` block is suppressed when every selected file already exists with the
 current managed block.
 
 The block must not promise machinery the run did not install, and must not send
-the reader to a file that is not there. Four clauses follow from that:
+the reader to a file that is not there. Five clauses follow from that:
 
 - Step 1 names the config path this run wrote or found, not a fixed filename:
   `--config` moves it, and a repository still on the deprecated
@@ -257,8 +257,15 @@ the reader to a file that is not there. Four clauses follow from that:
   no longer looks. Naming the literal would send the reader to a file the run
   did not touch.
 - Step 2 reports the hook the run leaves behind (§FS-002-init.6), not the flag it was
-  given: a managed block there — this run's, or an earlier run's that
-  `--no-hook` declined to touch — earns the invitation above.
+  given: when Git has no effective `core.hooksPath`, a managed block in the
+  common-directory hook — this run's, or an earlier run's that `--no-hook`
+  declined to touch — earns the invitation above. A block there is inactive
+  while `core.hooksPath` redirects Git and earns no such promise.
+- When automatic mode finds an effective `core.hooksPath`, step 2 says
+  `core.hooksPath is set; the managed hook was not installed. Wire fissile
+  check --staged into the existing hook flow.` It names the reason, says the
+  gate is absent, and gives the action without claiming that `init` owns the
+  configured hook path.
 - With no such block, step 2 says what to do instead, and `--no-hook` answers
   first when both apply: `--no-hook skipped the managed hook; wire fissile
   check --staged into your commit flow — a hook manager or core.hooksPath, if
@@ -295,8 +302,10 @@ fissile check --staged || exit 1
   submodule) pointing at one — and skips silently otherwise (no git
   repository, nothing to hook). The hook goes into that repository's shared
   `hooks/pre-commit`: `<path>/.git/hooks/` for a plain checkout, the main
-  repository's for a linked worktree. `--hook` forces the install and errors
-  outside a git repository; `--no-hook` suppresses the automatic install.
+  repository's for a linked worktree. This placement applies only when Git's
+  effective configuration has no `core.hooksPath`. `--hook` forces the install
+  and errors outside a git repository; `--no-hook` suppresses the automatic
+  install.
 - **How it edits.** When `pre-commit` is absent, `init` writes it with a
   `#!/bin/sh` shebang above the block and marks it executable. When it exists
   without the block, `init` appends the block and preserves prior content. When
@@ -306,10 +315,26 @@ fissile check --staged || exit 1
 - **Reporting.** The hook path uses the same prefixes as §FS-002-init.5
   (`wrote`/`appended`/`updated`/`exists`) and honors `--dry-run`.
 
-`init` targets the repository's own `hooks/pre-commit` only. A repository that
-relocates hooks via `core.hooksPath` or drives them through a hook manager
-should wire `fissile check --staged` through that manager instead. A hook
-manager that enforces bounded soft-edit promotion must run that command without
-injecting filenames; for pre-commit this means `pass_filenames: false`. A hook
-that calls `fissile check <paths>` is deliberately a working-tree snapshot
-check and keeps soft findings advisory (§FS-004-check-audit.1.4).
+`init` targets the repository's own `hooks/pre-commit` only. It asks Git for
+the effective `core.hooksPath`, so repository, worktree, command, and global
+configuration participate with Git's own precedence. An unset value and a
+failed query are different outcomes: unset permits the ordinary install;
+failure aborts rather than silently selecting it.
+
+When an effective `core.hooksPath` is set, automatic mode neither writes nor
+plans the inactive common-directory hook and never edits the configured hook
+path. It succeeds with the actionable step in §FS-002-init.5. Explicit
+`--hook` instead fails nonzero with the same explanation: the flag cannot
+promise a managed hook while declining to take ownership of the effective
+hook flow. `--no-hook` still declines installation; an old managed block in
+the inactive common-directory hook does not make its report claim that the
+gate will run. With no effective setting, placement and reporting are
+unchanged, including in a linked worktree.
+
+A repository that relocates hooks via `core.hooksPath` or drives them through
+a hook manager should wire `fissile check --staged` through that manager
+instead. A hook manager that enforces bounded soft-edit promotion must run that
+command without injecting filenames; for pre-commit this means
+`pass_filenames: false`. A hook that calls `fissile check <paths>` is
+deliberately a working-tree snapshot check and keeps soft findings advisory
+(§FS-004-check-audit.1.4).
