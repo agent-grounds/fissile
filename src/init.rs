@@ -118,6 +118,9 @@ pub enum HookStatus {
     SkippedNotGit,
     /// `--no-hook` declined the install and no managed block was there already.
     SkippedByFlag,
+    /// Automatic mode found an effective `core.hooksPath`, so the configured
+    /// hook flow remains under its owner's control (§FS-002-init.6).
+    SkippedRedirected,
 }
 
 /// Inputs to an `init` run (§FS-002-init.1).
@@ -238,6 +241,7 @@ impl Report {
                 HookStatus::Installed => NEXT_HOOK_STEP,
                 HookStatus::SkippedNotGit => NEXT_HOOK_STEP_NO_GIT,
                 HookStatus::SkippedByFlag => NEXT_HOOK_STEP_NO_HOOK,
+                HookStatus::SkippedRedirected => CORE_HOOKS_PATH_GUIDANCE,
             };
             let config = self.config.display();
             let mut block = format!(
@@ -270,6 +274,8 @@ const NEXT_HOOK_STEP_NO_GIT: &str = "Run git init && fissile init to install the
 /// (§FS-002-init.5).
 const NEXT_HOOK_STEP_NO_HOOK: &str = "--no-hook skipped the managed hook; wire fissile check \
     --staged into your commit flow — a hook manager or core.hooksPath, if this repo uses one.";
+const CORE_HOOKS_PATH_GUIDANCE: &str = "core.hooksPath is set; the managed hook was not \
+    installed. Wire fissile check --staged into the existing hook flow.";
 
 /// A failure during `init`.
 #[derive(Debug)]
@@ -283,6 +289,10 @@ pub enum InitError {
     },
     NotAGitRepo {
         root: PathBuf,
+    },
+    CoreHooksPathSet,
+    CoreHooksPathQuery {
+        detail: String,
     },
 }
 
@@ -311,6 +321,10 @@ impl std::fmt::Display for InitError {
                 "{} is not a git repository; cannot install the pre-commit hook",
                 root.display()
             ),
+            InitError::CoreHooksPathSet => f.write_str(CORE_HOOKS_PATH_GUIDANCE),
+            InitError::CoreHooksPathQuery { detail } => {
+                write!(f, "could not query effective core.hooksPath: {detail}")
+            }
         }
     }
 }
@@ -380,7 +394,15 @@ pub fn run(options: &InitOptions) -> Result<Report, InitError> {
     //    inside a git repo; `--hook` forces it; `--no-hook` opts out. Every arm
     //    yields a status, so a later mode cannot inherit one it never chose.
     let is_git_repo = crate::hook::is_git_repo(&options.root);
+    let has_core_hooks_path = is_git_repo
+        .then(|| crate::hook::has_core_hooks_path(&options.root))
+        .transpose()?
+        .unwrap_or(false);
     let hook = match options.hook {
+        HookMode::Always if has_core_hooks_path => {
+            return Err(InitError::CoreHooksPathSet);
+        }
+        HookMode::Auto if has_core_hooks_path => HookStatus::SkippedRedirected,
         HookMode::Always | HookMode::Auto if is_git_repo => {
             outcomes.push(crate::hook::install(&options.root, options.dry_run)?);
             HookStatus::Installed
@@ -394,8 +416,11 @@ pub fn run(options: &InitOptions) -> Result<Report, InitError> {
         }
         HookMode::Auto => HookStatus::SkippedNotGit,
         // The flag declines the install; it does not remove the hook an earlier
-        // run installed, and step 2 reports the file (§FS-002-init.5).
-        HookMode::Never if crate::hook::is_installed(&options.root) => HookStatus::Installed,
+        // run installed. Only an active common-directory hook earns the commit
+        // invitation; `core.hooksPath` makes that file inactive (§FS-002-init.5).
+        HookMode::Never if !has_core_hooks_path && crate::hook::is_installed(&options.root) => {
+            HookStatus::Installed
+        }
         HookMode::Never => HookStatus::SkippedByFlag,
     };
 

@@ -5,6 +5,7 @@
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
 use crate::init::{Action, InitError, Outcome};
 use crate::managed::Block;
@@ -79,6 +80,36 @@ fn hook_path(common_dir: &Path) -> PathBuf {
 /// into an error (§FS-002-init.6).
 pub fn is_git_repo(root: &Path) -> bool {
     common_dir(root).is_some()
+}
+
+/// Whether Git's effective configuration redirects hooks. Exit 1 is Git's
+/// "no such key" answer; every other failure aborts rather than allowing an
+/// install into an inactive common-directory hook (§FS-002-init.6).
+pub fn has_core_hooks_path(root: &Path) -> Result<bool, InitError> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["config", "--get", "core.hooksPath"])
+        .output()
+        .map_err(|error| InitError::CoreHooksPathQuery {
+            detail: error.to_string(),
+        })?;
+
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = stderr.trim();
+            Err(InitError::CoreHooksPathQuery {
+                detail: if detail.is_empty() {
+                    format!("git config exited with {}", output.status)
+                } else {
+                    detail.to_owned()
+                },
+            })
+        }
+    }
 }
 
 /// How `init` finds, versions, and rewrites the hook block (§FS-002-init.6).
