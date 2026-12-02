@@ -116,7 +116,9 @@ pub enum HookStatus {
     Installed,
     /// Automatic mode found no git repository, so there is no hook to run.
     SkippedNotGit,
-    /// `--no-hook` declined the install and no managed block was there already.
+    /// The managed hook was skipped: `--no-hook` declined it, or automatic
+    /// mode found an effective `core.hooksPath`. This variant predates that
+    /// distinction, so [`Report::render`] uses wording truthful for either.
     SkippedByFlag,
 }
 
@@ -128,6 +130,7 @@ enum HookReport {
     SkippedNotGit,
     SkippedByFlag,
     SkippedRedirected,
+    SkippedUnspecified,
 }
 
 impl HookReport {
@@ -135,7 +138,9 @@ impl HookReport {
         match self {
             HookReport::Installed => HookStatus::Installed,
             HookReport::SkippedNotGit => HookStatus::SkippedNotGit,
-            HookReport::SkippedByFlag | HookReport::SkippedRedirected => HookStatus::SkippedByFlag,
+            HookReport::SkippedByFlag
+            | HookReport::SkippedRedirected
+            | HookReport::SkippedUnspecified => HookStatus::SkippedByFlag,
         }
     }
 
@@ -145,6 +150,7 @@ impl HookReport {
             HookReport::SkippedNotGit => NEXT_HOOK_STEP_NO_GIT,
             HookReport::SkippedByFlag => NEXT_HOOK_STEP_NO_HOOK,
             HookReport::SkippedRedirected => CORE_HOOKS_PATH_GUIDANCE,
+            HookReport::SkippedUnspecified => PUBLIC_SKIPPED_HOOK_GUIDANCE,
         }
     }
 
@@ -152,7 +158,7 @@ impl HookReport {
         match status {
             HookStatus::Installed => HookReport::Installed,
             HookStatus::SkippedNotGit => HookReport::SkippedNotGit,
-            HookStatus::SkippedByFlag => HookReport::SkippedByFlag,
+            HookStatus::SkippedByFlag => HookReport::SkippedUnspecified,
         }
     }
 }
@@ -314,6 +320,8 @@ const NEXT_HOOK_STEP_NO_HOOK: &str = "--no-hook skipped the managed hook; wire f
     --staged into your commit flow — a hook manager or core.hooksPath, if this repo uses one.";
 const CORE_HOOKS_PATH_GUIDANCE: &str = "core.hooksPath is set; the managed hook was not \
     installed. Wire fissile check --staged into the existing hook flow.";
+const PUBLIC_SKIPPED_HOOK_GUIDANCE: &str = "The managed hook was not installed. Wire fissile \
+    check --staged into your commit flow, including core.hooksPath if configured.";
 
 /// A failure during `init`.
 #[derive(Debug)]

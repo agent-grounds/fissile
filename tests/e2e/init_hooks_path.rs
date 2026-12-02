@@ -6,11 +6,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use fissile::init::{self, HookMode, HookStatus, InitOptions};
+
 const OLD_PROMISE: &str = "Commit a change to see the pre-commit hook run fissile check --staged.";
 const REDIRECTED_STEP: &str = "core.hooksPath is set; the managed hook was not installed. \
     Wire fissile check --staged into the existing hook flow.";
 const NO_HOOK_STEP: &str = "--no-hook skipped the managed hook; wire fissile check \
     --staged into your commit flow — a hook manager or core.hooksPath, if this repo uses one.";
+const PUBLIC_SKIPPED_STEP: &str = "The managed hook was not installed. Wire fissile check \
+    --staged into your commit flow, including core.hooksPath if configured.";
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -220,6 +224,39 @@ fn assert_redirected_auto(tag: &str, linked_worktree: bool, dry_run: bool) {
 #[test]
 fn automatic_init_skips_a_plain_checkout_with_core_hooks_path() {
     assert_redirected_auto("plain", false, false);
+}
+
+/// Library callers lose the private redirect cause, but their public report
+/// still describes the absent gate without inventing `--no-hook`
+/// (§FS-002-init.5).
+#[test]
+fn public_report_is_truthful_for_redirected_automatic_init() {
+    let fixture = Fixture::new("public-redirected", false, true);
+    let mut options = InitOptions::new(&fixture.checkout);
+    options.agents.agents_md = true;
+
+    let report = init::run(&options).expect("public init succeeds");
+    assert_eq!(report.hook, HookStatus::SkippedByFlag);
+    let rendered = report.render();
+    assert!(rendered.contains(PUBLIC_SKIPPED_STEP), "{rendered}");
+    assert!(!rendered.contains("--no-hook"), "{rendered}");
+}
+
+/// The same public status reached through an actual `--no-hook` request uses
+/// wording that remains true without claiming which skip cause applied
+/// (§FS-002-init.5).
+#[test]
+fn public_report_is_truthful_for_explicit_no_hook() {
+    let fixture = Fixture::new("public-no-hook", false, false);
+    let mut options = InitOptions::new(&fixture.checkout);
+    options.agents.agents_md = true;
+    options.hook = HookMode::Never;
+
+    let report = init::run(&options).expect("public init succeeds");
+    assert_eq!(report.hook, HookStatus::SkippedByFlag);
+    let rendered = report.render();
+    assert!(rendered.contains(PUBLIC_SKIPPED_STEP), "{rendered}");
+    assert!(!rendered.contains("--no-hook"), "{rendered}");
 }
 
 /// Dry-run plans no inactive or configured hook in a plain checkout and makes
