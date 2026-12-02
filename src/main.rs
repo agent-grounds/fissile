@@ -109,8 +109,8 @@ fn run_init(args: &[String]) -> ExitCode {
 
     options.agents = agents;
     let dry_run = options.dry_run;
-    match init::run(&options) {
-        Ok(report) => {
+    match init::run_for_cli(&options) {
+        Ok((report, rendered)) => {
             // `init` writes where it is told, and says when that is below a work
             // tree's root, whose config is the one discovery reads (§FS-002-init.1).
             if let Some(warning) = invocation::below_root_warning(&options.root) {
@@ -122,7 +122,7 @@ fn run_init(args: &[String]) -> ExitCode {
             if let Some(warning) = report.deprecation {
                 eprintln!("{warning}");
             }
-            eprintln!("{}", report.render());
+            eprintln!("{rendered}");
             // A dry run is the one way to read the instructions without writing
             // a file, so it prints them — on stdout, keeping the planned writes
             // on stderr separable (§FS-002-init.4).

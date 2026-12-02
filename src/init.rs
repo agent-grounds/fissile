@@ -118,9 +118,43 @@ pub enum HookStatus {
     SkippedNotGit,
     /// `--no-hook` declined the install and no managed block was there already.
     SkippedByFlag,
-    /// Automatic mode found an effective `core.hooksPath`, so the configured
-    /// hook flow remains under its owner's control (§FS-002-init.6).
+}
+
+/// The hook outcome needed to render this run. This stays private so adding a
+/// redirected-hook distinction does not grow the exhaustive public enum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HookReport {
+    Installed,
+    SkippedNotGit,
+    SkippedByFlag,
     SkippedRedirected,
+}
+
+impl HookReport {
+    fn public_status(self) -> HookStatus {
+        match self {
+            HookReport::Installed => HookStatus::Installed,
+            HookReport::SkippedNotGit => HookStatus::SkippedNotGit,
+            HookReport::SkippedByFlag | HookReport::SkippedRedirected => HookStatus::SkippedByFlag,
+        }
+    }
+
+    fn step(self) -> &'static str {
+        match self {
+            HookReport::Installed => NEXT_HOOK_STEP,
+            HookReport::SkippedNotGit => NEXT_HOOK_STEP_NO_GIT,
+            HookReport::SkippedByFlag => NEXT_HOOK_STEP_NO_HOOK,
+            HookReport::SkippedRedirected => CORE_HOOKS_PATH_GUIDANCE,
+        }
+    }
+
+    fn from_public(status: HookStatus) -> Self {
+        match status {
+            HookStatus::Installed => HookReport::Installed,
+            HookStatus::SkippedNotGit => HookReport::SkippedNotGit,
+            HookStatus::SkippedByFlag => HookReport::SkippedByFlag,
+        }
+    }
 }
 
 /// Inputs to an `init` run (§FS-002-init.1).
@@ -228,6 +262,10 @@ impl Report {
 
     /// Render the per-path report lines plus an optional `next:` block.
     pub fn render(&self) -> String {
+        self.render_with(HookReport::from_public(self.hook))
+    }
+
+    fn render_with(&self, hook_report: HookReport) -> String {
         let mut lines = Vec::new();
         for outcome in &self.outcomes {
             lines.push(format!(
@@ -237,12 +275,7 @@ impl Report {
             ));
         }
         if self.changed_anything() {
-            let hook_step = match self.hook {
-                HookStatus::Installed => NEXT_HOOK_STEP,
-                HookStatus::SkippedNotGit => NEXT_HOOK_STEP_NO_GIT,
-                HookStatus::SkippedByFlag => NEXT_HOOK_STEP_NO_HOOK,
-                HookStatus::SkippedRedirected => CORE_HOOKS_PATH_GUIDANCE,
-            };
+            let hook_step = hook_report.step();
             let config = self.config.display();
             let mut block = format!(
                 "next:\n\
@@ -263,6 +296,11 @@ impl Report {
         }
         lines.join("\n")
     }
+}
+
+struct InitRun {
+    report: Report,
+    hook_report: HookReport,
 }
 
 const NEXT_HOOK_STEP: &str =
@@ -289,10 +327,6 @@ pub enum InitError {
     },
     NotAGitRepo {
         root: PathBuf,
-    },
-    CoreHooksPathSet,
-    CoreHooksPathQuery {
-        detail: String,
     },
 }
 
@@ -321,10 +355,6 @@ impl std::fmt::Display for InitError {
                 "{} is not a git repository; cannot install the pre-commit hook",
                 root.display()
             ),
-            InitError::CoreHooksPathSet => f.write_str(CORE_HOOKS_PATH_GUIDANCE),
-            InitError::CoreHooksPathQuery { detail } => {
-                write!(f, "could not query effective core.hooksPath: {detail}")
-            }
         }
     }
 }
@@ -337,8 +367,49 @@ impl From<io::Error> for InitError {
     }
 }
 
+/// Failures specific to deciding who owns the hook flow. They are carried
+/// through the existing public I/O error variant to preserve its enum shape.
+#[derive(Debug)]
+enum HookDecisionError {
+    Redirected,
+    Query(io::Error),
+}
+
+impl std::fmt::Display for HookDecisionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HookDecisionError::Redirected => f.write_str(CORE_HOOKS_PATH_GUIDANCE),
+            HookDecisionError::Query(error) => {
+                write!(f, "could not query effective core.hooksPath: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for HookDecisionError {}
+
+impl From<HookDecisionError> for InitError {
+    fn from(error: HookDecisionError) -> Self {
+        InitError::Io(io::Error::other(error))
+    }
+}
+
 /// Run `init` against the filesystem.
 pub fn run(options: &InitOptions) -> Result<Report, InitError> {
+    Ok(run_inner(options)?.report)
+}
+
+/// Run `init` and retain its private hook-report distinction while rendering
+/// the CLI output. Kept out of generated documentation: it connects this
+/// package's binary to the library without expanding the public result enums.
+#[doc(hidden)]
+pub fn run_for_cli(options: &InitOptions) -> Result<(Report, String), InitError> {
+    let run = run_inner(options)?;
+    let rendered = run.report.render_with(run.hook_report);
+    Ok((run.report, rendered))
+}
+
+fn run_inner(options: &InitOptions) -> Result<InitRun, InitError> {
     let mut outcomes = Vec::new();
 
     // 1. Config — written when absent, never overwritten (§FS-002-init.2).
@@ -396,16 +467,17 @@ pub fn run(options: &InitOptions) -> Result<Report, InitError> {
     let is_git_repo = crate::hook::is_git_repo(&options.root);
     let has_core_hooks_path = is_git_repo
         .then(|| crate::hook::has_core_hooks_path(&options.root))
-        .transpose()?
+        .transpose()
+        .map_err(HookDecisionError::Query)?
         .unwrap_or(false);
-    let hook = match options.hook {
+    let hook_report = match options.hook {
         HookMode::Always if has_core_hooks_path => {
-            return Err(InitError::CoreHooksPathSet);
+            return Err(HookDecisionError::Redirected.into());
         }
-        HookMode::Auto if has_core_hooks_path => HookStatus::SkippedRedirected,
+        HookMode::Auto if has_core_hooks_path => HookReport::SkippedRedirected,
         HookMode::Always | HookMode::Auto if is_git_repo => {
             outcomes.push(crate::hook::install(&options.root, options.dry_run)?);
-            HookStatus::Installed
+            HookReport::Installed
         }
         // A guarded arm does not answer for its variant, so each mode keeps an
         // unguarded one: `--hook` outside a repository errors instead.
@@ -414,23 +486,26 @@ pub fn run(options: &InitOptions) -> Result<Report, InitError> {
                 root: options.root.clone(),
             });
         }
-        HookMode::Auto => HookStatus::SkippedNotGit,
+        HookMode::Auto => HookReport::SkippedNotGit,
         // The flag declines the install; it does not remove the hook an earlier
         // run installed. Only an active common-directory hook earns the commit
         // invitation; `core.hooksPath` makes that file inactive (§FS-002-init.5).
         HookMode::Never if !has_core_hooks_path && crate::hook::is_installed(&options.root) => {
-            HookStatus::Installed
+            HookReport::Installed
         }
-        HookMode::Never => HookStatus::SkippedByFlag,
+        HookMode::Never => HookReport::SkippedByFlag,
     };
 
-    Ok(Report {
-        outcomes,
-        config: config_path,
-        dry_run: options.dry_run,
-        hook,
-        entrypoints,
-        deprecation: deprecated.then_some(crate::config::DEPRECATED_WARNING),
+    Ok(InitRun {
+        report: Report {
+            outcomes,
+            config: config_path,
+            dry_run: options.dry_run,
+            hook: hook_report.public_status(),
+            entrypoints,
+            deprecation: deprecated.then_some(crate::config::DEPRECATED_WARNING),
+        },
+        hook_report,
     })
 }
 

@@ -85,15 +85,12 @@ pub fn is_git_repo(root: &Path) -> bool {
 /// Whether Git's effective configuration redirects hooks. Exit 1 is Git's
 /// "no such key" answer; every other failure aborts rather than allowing an
 /// install into an inactive common-directory hook (§FS-002-init.6).
-pub fn has_core_hooks_path(root: &Path) -> Result<bool, InitError> {
+pub(crate) fn has_core_hooks_path(root: &Path) -> io::Result<bool> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
         .args(["config", "--get", "core.hooksPath"])
-        .output()
-        .map_err(|error| InitError::CoreHooksPathQuery {
-            detail: error.to_string(),
-        })?;
+        .output()?;
 
     match output.status.code() {
         Some(0) => Ok(true),
@@ -101,13 +98,11 @@ pub fn has_core_hooks_path(root: &Path) -> Result<bool, InitError> {
         _ => {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let detail = stderr.trim();
-            Err(InitError::CoreHooksPathQuery {
-                detail: if detail.is_empty() {
-                    format!("git config exited with {}", output.status)
-                } else {
-                    detail.to_owned()
-                },
-            })
+            Err(io::Error::other(if detail.is_empty() {
+                format!("git config exited with {}", output.status)
+            } else {
+                detail.to_owned()
+            }))
         }
     }
 }
