@@ -166,8 +166,13 @@ fn a_callers_path_is_rebased_onto_the_root_below_it() {
 
 #[test]
 fn a_refused_path_is_named_as_the_caller_typed_it() {
-    let error = normalize_repo_path(Path::new(".."), "../..").unwrap_err();
-    assert_eq!(error.to_string(), "path `../..` is outside the repository");
+    // `../..` leaves a root spelled `..` only where that root has a parent: a
+    // checkout one level below `/`, as the release build mounts it at `/work`,
+    // has none, and there `../..` is the root itself.
+    if Path::new("..").canonicalize().unwrap().parent().is_some() {
+        let error = normalize_repo_path(Path::new(".."), "../..").unwrap_err();
+        assert_eq!(error.to_string(), "path `../..` is outside the repository");
+    }
     let error = normalize_repo_path(Path::new("."), "../").unwrap_err();
     assert_eq!(error.to_string(), "path `../` is outside the repository");
 }
